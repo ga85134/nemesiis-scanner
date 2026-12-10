@@ -1,0 +1,26 @@
+# === 敏感：絕不上傳 ===
+# 掃描報告（含內網 IP / 主機名）
+nemesiis_report_*.json
+*_report_*.json
+# 真實 log / 掃描結果 / 主機清單
+*.log
+*.log.*
+hosts.txt
+sweep.json
+hits.json
+result*.json
+# 截圖（可能含主機名/IP，請打碼後再手動加）
+screenshots/raw/
+*.raw.png
+
+# === PyInstaller 打包產物 ===
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+
+# === 其他 ===
+.DS_Store
+Thumbs.db
+*.tmp
