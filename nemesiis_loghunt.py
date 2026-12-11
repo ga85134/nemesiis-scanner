@@ -459,6 +459,17 @@ def run_live_checks(webroots, since, want_conn=True):
     return result
 
 
+def _rec_date(rec):
+    """從 hit 的 dt('YYYY-MM-DD HH:MM:SS') 取 date；失敗回 None。"""
+    dt = (rec.get("dt") or "").strip()
+    if len(dt) >= 10:
+        try:
+            return datetime.datetime.strptime(dt[:10], "%Y-%m-%d").date()
+        except ValueError:
+            return None
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="CVE-2026-142748 (NemesIIS) IIS log 獵捕（唯讀，不送任何請求）")
@@ -472,6 +483,11 @@ def main():
                     help="webshell 掃描目錄，可多次指定（預設 C:\\inetpub）")
     ap.add_argument("--since", default="2026-12-08",
                     help="webshell 判定起始日 YYYY-MM-DD（預設 2026-12-08）")
+    ap.add_argument("--log-since",
+                    help="只看此日期(含)之後的 log 命中 YYYY-MM-DD；預設看全部。"
+                         "建議帶 --log-since 2026-12-08 聚焦攻擊視窗")
+    ap.add_argument("--show-medium", action="store_true",
+                    help="連 MEDIUM(多為掃描噪音)也逐筆列出；預設只列 HIGH、MEDIUM 只計數")
     args = ap.parse_args()
 
     try:
@@ -504,18 +520,44 @@ def main():
                 except Exception as e:
                     print("  （略過 %s：%s）" % (os.path.basename(path), e))
 
+            # 日期過濾（只看攻擊視窗）
+            dropped_by_date = 0
+            if args.log_since:
+                try:
+                    cut = datetime.datetime.strptime(args.log_since, "%Y-%m-%d").date()
+                    kept = []
+                    for r in all_hits:
+                        d = _rec_date(r)
+                        if d is not None and d < cut:
+                            dropped_by_date += 1
+                        else:
+                            kept.append(r)
+                    all_hits = kept
+                except ValueError:
+                    pass
+
             order = {"HIGH": 0, "MEDIUM": 1}
             all_hits.sort(key=lambda r: (order.get(r["sev"], 9), r["dt"]))
-            log_high = sum(1 for r in all_hits if r["sev"] == "HIGH")
+            highs = [r for r in all_hits if r["sev"] == "HIGH"]
+            meds = [r for r in all_hits if r["sev"] != "HIGH"]
+            log_high = len(highs)
+
+            # 預設只列 HIGH；MEDIUM 只計數（--show-medium 才全列）
+            to_list = all_hits if args.show_medium else highs
 
             print("=" * 76)
             if not all_hits:
                 print(">>> log：沒有符合 NemesIIS 攻擊特徵的請求 <<<")
+            elif not highs and not args.show_medium:
+                cprint(">>> log：沒有 HIGH(NemesIIS 專屬特徵)命中；MEDIUM %d 筆多為掃描噪音 <<<"
+                       % len(meds), "yellow")
+                print("    （要看 MEDIUM 明細請加 --show-medium）")
             else:
-                msg = ">>> log：發現 %d 筆可疑請求，其中 HIGH %d 筆 <<<" % (len(all_hits), log_high)
+                msg = ">>> log：HIGH %d 筆（NemesIIS 攻擊特徵）；MEDIUM %d 筆(噪音，未列) <<<" % (
+                    log_high, len(meds))
                 cprint(msg, "red" if log_high else "yellow")
                 print("-" * 76)
-                for r in all_hits:
+                for r in to_list:
                     uri = r["uri"]
                     if len(uri) > args.max_uri:
                         uri = uri[:args.max_uri] + "…"
@@ -526,13 +568,18 @@ def main():
                     print("    URI: %s" % uri)
                     print("    檔案: %s" % r["file"])
                     print("-" * 76)
-                ips = {}
-                for r in all_hits:
-                    ips[r["c_ip"]] = ips.get(r["c_ip"], 0) + 1
-                print("來源 IP 統計（次數）：")
-                for ip, c in sorted(ips.items(), key=lambda x: -x[1]):
-                    print("    %-18s %d" % (ip, c))
-            print("（HTTP 500 另計 %d 筆；老蠕蟲噪音 .ida/.idq 等已略過 %d 筆）" % (n500, legacy))
+                # 只統計 HIGH 來源 IP（噪音 IP 沒意義）
+                if highs:
+                    ips = {}
+                    for r in highs:
+                        ips[r["c_ip"]] = ips.get(r["c_ip"], 0) + 1
+                    print("HIGH 命中來源 IP（次數）：")
+                    for ip, c in sorted(ips.items(), key=lambda x: -x[1]):
+                        print("    %-18s %d" % (ip, c))
+            extra = ""
+            if args.log_since:
+                extra = "；%s 前的命中已略過 %d 筆" % (args.log_since, dropped_by_date)
+            print("（HTTP 500 另計 %d 筆；老蠕蟲噪音已略過 %d 筆%s）" % (n500, legacy, extra))
             print("掃描請求數：%d" % scanned)
             print("=" * 76)
 
