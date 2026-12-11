@@ -213,17 +213,22 @@ def read_local_registry():
     return net_release, os_build, os_name, w3svc
 
 
-def service_running(name):
-    """用 sc query 判斷服務是否 RUNNING（best-effort）。"""
+def service_query(name):
+    """以 sc query 判斷服務是否『真的安裝』與是否『執行中』。
+    回傳 (installed:bool, running:bool)。比只看 registry key 可靠——
+    IIS 移除後 Services\\W3SVC 這個 key 常會殘留，造成誤判為已安裝。"""
     if not IS_WINDOWS:
-        return False
+        return False, False
     import subprocess
     try:
         out = subprocess.run(["sc", "query", name], capture_output=True,
                              text=True, timeout=10)
-        return "RUNNING" in out.stdout.upper()
+        # 服務不存在：returncode != 0（常見 1060），或輸出含 FAILED 1060
+        installed = (out.returncode == 0) and ("1060" not in out.stdout)
+        running = installed and ("RUNNING" in out.stdout.upper())
+        return installed, running
     except Exception:
-        return False
+        return False, False
 
 
 def branch_from_release(release):
@@ -344,8 +349,9 @@ def scan_local():
     if not IS_WINDOWS:
         print("！本機掃描只能在 Windows 上執行。此處非 Windows，僅示範輸出格式。")
     windir = os.environ.get("WINDIR", r"C:\Windows")
-    net_release, os_build, os_name, w3svc = read_local_registry()
-    running = service_running("W3SVC") if w3svc else False
+    net_release, os_build, os_name, _ = read_local_registry()
+    # 以 SCM 實際狀態判斷 IIS，避免 registry 殘留 key 誤判為已安裝
+    w3svc, running = service_query("W3SVC")
     return assess(windir, net_release, os_build, os_name, w3svc, running,
                   host=socket.gethostname())
 
